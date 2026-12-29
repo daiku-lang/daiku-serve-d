@@ -1,0 +1,121 @@
+# Builds and tests serve-d and DCD for Daiku. All other workflows belong to the original serve-d and are disabled in
+# the settings of this repository.
+#
+# Every commit of the branch `daiku` replaces the files of the release `edge`, and a tag such as
+# `v0.9.1-daiku.alpha.1` publishes a release. Both are used by the images in
+# https://github.com/daiku-lang/daiku-container.
+name: Daiku
+
+on:
+  push:
+    branches: [daiku]
+    tags: ['v*-daiku.*']
+  pull_request:
+    branches: [daiku]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daiku-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # This version contains dub 1.41. The tests of workspace-d can not be linked with dub 1.43.
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-1.42.0
+
+      - name: Build serve-d and DCD, and test DCD
+        run: .github/daiku/build.sh "$RUNNER_TEMP/daiku"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: serve-d
+          path: ${{ runner.temp }}/daiku/serve-d-*.tar.xz
+          if-no-files-found: error
+          # The archive is already compressed.
+          compression-level: 0
+          retention-days: 14
+
+  test:
+    name: Test ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ['serve-d', ':workspace-d']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-1.42.0
+      - run: dub test --compiler=ldc2 ${{ matrix.package != 'serve-d' && matrix.package || '' }}
+
+  # The tag `edge` is not moved. The name of the archive contains the commit.
+  edge:
+    name: Update the release edge
+    if: github.ref == 'refs/heads/daiku'
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: serve-d
+
+      # The old archive is removed last, so that the archive in `sha256sums.txt` always exists.
+      - name: Replace the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive=$(ls serve-d-*.tar.xz)
+          sha256sum "$archive" | tee sha256sums.txt
+          gh release view edge > /dev/null || gh release create edge --verify-tag --prerelease --title edge \
+              --notes "The latest state of the branch daiku. The files are replaced by every commit, so use another release if you need a fixed version."
+          gh release upload edge "$archive" --clobber
+          gh release upload edge sha256sums.txt --clobber
+          gh release view edge --json assets --jq '.assets[].name' | while read -r name
+          do
+              case "$name" in
+                  "$archive"|sha256sums.txt) ;;
+                  *) gh release delete-asset edge "$name" --yes ;;
+              esac
+          done
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: serve-d
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$TAG" in
+              *alpha*|*beta*) prerelease=--prerelease ;;
+              *) prerelease= ;;
+          esac
+          sha256sum serve-d-*.tar.xz | tee sha256sums.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag $prerelease \
+              --title "$TAG" --notes "serve-d and DCD with support for hardware descriptions in Daiku. The source code of DCD is at https://github.com/daiku-lang/daiku-DCD." \
+              serve-d-*.tar.xz sha256sums.txt
