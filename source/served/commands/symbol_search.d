@@ -1,5 +1,6 @@
 module served.commands.symbol_search;
 
+import served.commands.hardware;
 import served.extension;
 import served.types;
 
@@ -124,6 +125,9 @@ SymbolInformationEx makeSymbolInfoEx(scope const ref DefinitionElement def, Docu
 		info.detail = *signature;
 	if (auto detail = "detail" in attribs)
 		info.detail = *detail;
+	// Daiku: Icons for components, ports and registers
+	if (auto role = "hardware" in attribs)
+		info.kind = convertFromRole(*role);
 	return info;
 }
 
@@ -157,22 +161,8 @@ DocumentSymbolInfo[] provideDocumentSymbolsHierarchical(DocumentSymbolParams par
 		all ~= sym;
 	}
 
-	foreach (ref sym; all)
-	{
-		if (sym.parent.length)
-		{
-			foreach (ref other; all)
-			{
-				if (other.name == sym.parent)
-				{
-					other.children ~= sym;
-					break;
-				}
-			}
-		}
-	}
-
-	DocumentSymbolInfo[] ret = all.filter!(a => a.parent.length == 0).array;
+	// Daiku: Find the parents using the location, as every component has a member `port`
+	DocumentSymbolInfo[] ret = nestSymbols(all);
 	documentSymbolsCacheHierarchical.store(documents.tryGet(params.textDocument.uri), ret);
 	return ret;
 }

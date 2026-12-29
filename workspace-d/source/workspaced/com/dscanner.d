@@ -34,6 +34,7 @@ import dsymbol.builtin.names;
 import dsymbol.modulecache : ModuleCache;
 
 import workspaced.api;
+import workspaced.com.hardware;
 import workspaced.dparseext;
 import workspaced.helpers;
 
@@ -909,6 +910,9 @@ string typeForWarning(string key)
 
 final class DefinitionFinder : ASTVisitor
 {
+	// Daiku: Ports of a component
+	mixin HardwareDefinitions;
+
 	override void visit(const ClassDeclaration dec)
 	{
 		if (!dec.structBody)
@@ -929,6 +933,9 @@ final class DefinitionFinder : ASTVisitor
 			return;
 		if (dec.name == tok!"")
 		{
+			// Daiku: The ports of a component are a struct without a name
+			if (visitPorts(dec))
+				return;
 			dec.accept(this);
 			return;
 		}
@@ -1189,6 +1196,8 @@ final class DefinitionFinder : ASTVisitor
 
 		if (stringUDA !is null)
 			context.pushMetadata("utName", stringUDA, true);
+		// Daiku: Attributes such as `@input`
+		context.pushRole(atAttribute);
 		atAttribute.accept(this);
 	}
 
@@ -1437,6 +1446,8 @@ DefinitionElement makeDefinition(ref Context context, char type, string name,
 	ret.hasOtherConditional = context.hasOtherConditional;
 	ret.insideFunction = context.inFunction;
 	ret.insideAggregate = context.inAggregate;
+	// Daiku: Components, ports and registers
+	ret.addRole(context);
 	return ret;
 }
 
